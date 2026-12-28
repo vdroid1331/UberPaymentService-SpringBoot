@@ -15,7 +15,8 @@ Every call needs a token, which this service checks itself. Riders, drivers and 
 | `POST /bookings/{bookingId}/orders` | The rider: start paying. Needs `Idempotency-Key` |
 | `POST /mock-checkout/{orderId}` | The rider: choose `SUCCEED`, `FAIL`, `TIME_OUT` or `LOSE_WEBHOOK` |
 | `POST /bookings/{bookingId}/cash` | The driver, for a cash ride |
-| `GET /earnings` | The driver |
+| `GET /earnings` | The driver: totals, and what is owed |
+| `GET /earnings/days?days=7` | The driver: earnings, commission and cash per day (in India), up to 92 days |
 | `POST /bookings/{bookingId}/refunds` | Staff with `support:handle` or `refund:approve`. Needs `Idempotency-Key` |
 | `GET /refunds?status=REQUESTED`, `POST /refunds/{id}/approve`, `.../reject` | Staff with `refund:approve` |
 | `GET /ledger` | Staff with `payment:view` |

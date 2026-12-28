@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -83,6 +84,23 @@ class Ledger {
                        coalesce(-sum(amount_paise), 0) as payable_paise,
                        coalesce(sum(account = 'DRIVER' and amount_paise < 0), 0) as payments
                 from ledger_entry where driver_id = ?""").param(driverId).query(Earnings.class).single();
+    }
+
+    /** @param day in India */
+    record Day(LocalDate day, long earnedPaise, long commissionPaise, long cashCollectedPaise, long payments) {
+    }
+
+    /** Days without payments are left out. Newest first. */
+    List<Day> days(Long driverId, int days) {
+        return db.sql("""
+                select date(t.created_at + interval 330 minute) as day,
+                       -sum(if(e.account = 'DRIVER', e.amount_paise, 0)) as earned_paise,
+                       -sum(if(e.account = 'COMMISSION', e.amount_paise, 0)) as commission_paise,
+                       sum(if(e.account = 'DRIVER_CASH', e.amount_paise, 0)) as cash_collected_paise,
+                       count(distinct if(t.reference like 'payment-%', t.id, null)) as payments
+                from payment p join ledger_transaction t on t.payment_id = p.id join ledger_entry e on e.transaction_id = t.id
+                where p.driver_id = ? and t.created_at >= utc_timestamp() - interval ? day
+                group by day order by day desc""").params(driverId, days).query(Day.class).list();
     }
 
     List<Total> totals() {

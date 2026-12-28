@@ -30,6 +30,8 @@ import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -174,6 +176,8 @@ class PaymentApiTest {
         assertThat(account("DRIVER")).isEqualTo(-29_281);
         assertThat(mvc.get().uri("/api/v1/payments/earnings").with(driver())).hasStatusOk().bodyJson()
                 .isLenientlyEqualTo("{\"earnedPaise\":29281,\"cashCollectedPaise\":0,\"payablePaise\":29281,\"payments\":1}");
+        assertThat(mvc.get().uri("/api/v1/payments/earnings/days").with(driver())).hasStatusOk().bodyJson().isLenientlyEqualTo("[{\"day\":\""
+                + LocalDate.now(ZoneId.of("Asia/Kolkata")) + "\",\"earnedPaise\":29281,\"commissionPaise\":7320,\"cashCollectedPaise\":0,\"payments\":1}]");
         Awaitility.await().until(() -> containers.sent.stream().filter(e -> e.bookingId() == booking).map(PaymentStatusChanged::status).toList()
                 .equals(List.of(PaymentStatus.PENDING, PaymentStatus.PAID)));
         assertThat(post(rider(), "/bookings/" + booking + "/orders", "b", "{}")).hasStatus(409);

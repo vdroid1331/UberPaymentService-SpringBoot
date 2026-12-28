@@ -72,6 +72,13 @@ class PaymentController {
         return ledger.earnings(Caller.of(caller).id());
     }
 
+    /** Totals per day, for the last week or month. */
+    @GetMapping("/earnings/days")
+    @PreAuthorize("hasRole('DRIVER')")
+    List<Ledger.Day> earningsPerDay(Authentication caller, @RequestParam(defaultValue = "7") @Min(1) @Max(92) int days) {
+        return ledger.days(Caller.of(caller).id(), days);
+    }
+
     @PostMapping("/bookings/{bookingId}/refunds")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('support:handle') or hasAuthority('refund:approve')")
