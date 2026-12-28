@@ -1,0 +1,137 @@
+package com.example.uberprojectpaymentservice;
+
+import com.example.contracts.PageOf;
+import com.example.contracts.PaymentStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Slice;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.Optional;
+
+/** Support asks for a refund, finance approves it. Together the refunds of a payment are never more than what was paid. */
+@Service
+public class RefundService {
+
+    private static final Logger log = LoggerFactory.getLogger(RefundService.class);
+
+    private final PaymentRepository payments;
+    private final PaymentOrderRepository orders;
+    private final RefundRepository refunds;
+    private final PaymentProvider provider;
+    private final PaymentService paymentService;
+    private final Ledger ledger;
+    private final TransactionTemplate transaction;
+
+    RefundService(PaymentRepository payments, PaymentOrderRepository orders, RefundRepository refunds, PaymentProvider provider,
+                  PaymentService paymentService, Ledger ledger, PlatformTransactionManager transactions) {
+        this.payments = payments;
+        this.orders = orders;
+        this.refunds = refunds;
+        this.provider = provider;
+        this.paymentService = paymentService;
+        this.ledger = ledger;
+        this.transaction = new TransactionTemplate(transactions);
+        this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    public Refund request(Long staffId, Long bookingId, long amountPaise, String reason, String idempotencyKey) {
+        return transaction.execute(status -> {
+            Payment payment = payments.lockByBookingId(bookingId).orElseThrow(() -> PaymentService.notFound(bookingId));
+            Optional<Refund> same = refunds.findByPaymentIdAndIdempotencyKey(payment.getId(), idempotencyKey);
+            if (same.isPresent()) {
+                return same.get();
+            }
+            if (payment.isUnpaid()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "This ride is not paid yet.");
+            }
+            if (payment.getPaidOrderId() == null) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This ride was paid in cash, so the provider cannot refund it.");
+            }
+            long others = refunds.findByPaymentIdAndStatusNot(payment.getId(), Refund.Status.REJECTED).stream().mapToLong(Refund::getAmountPaise).sum();
+            if (amountPaise > payment.getAmountPaise() - others) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This is more than what is left of the payment.");
+            }
+            Refund refund = new Refund();
+            refund.setPaymentId(payment.getId());
+            refund.setIdempotencyKey(idempotencyKey);
+            refund.setAmountPaise(amountPaise);
+            refund.setReason(reason);
+            refund.setRequestedBy(staffId);
+            return refunds.save(refund);
+        });
+    }
+
+    /** Repeating the same decision is harmless. */
+    public Refund decide(Long staffId, Long refundId, boolean approve) {
+        transaction.executeWithoutResult(status -> {
+            Refund refund = lock(refundId);
+            boolean approved = refund.getStatus() == Refund.Status.APPROVED || refund.getStatus() == Refund.Status.DONE;
+            if (refund.getStatus() == Refund.Status.REQUESTED) {
+                refund.setStatus(approve ? Refund.Status.APPROVED : Refund.Status.REJECTED);
+                refund.setDecidedBy(staffId);
+            } else if (approved != approve) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "This refund was already decided.");
+            }
+        });
+        if (approve) {
+            try {
+                send(refundId);
+            } catch (RuntimeException ex) {
+                log.warn("Refund {} is approved and will be sent later: {}", refundId, ex.toString());
+            }
+        }
+        return refunds.findById(refundId).orElseThrow();
+    }
+
+    /** If this stops halfway, it is repeated later with the same key, so the provider does not refund twice. */
+    void send(Long refundId) {
+        Refund refund = refunds.findById(refundId).orElseThrow();
+        if (refund.getStatus() != Refund.Status.APPROVED) {
+            return;
+        }
+        Payment paid = payments.findById(refund.getPaymentId()).orElseThrow();
+        String providerPayment = orders.findById(paid.getPaidOrderId()).orElseThrow().getProviderPaymentId();
+        String providerRefund = provider.refund(providerPayment, refund.getAmountPaise(), "refund-" + refundId);
+        transaction.executeWithoutResult(status -> {
+            Refund current = lock(refundId);
+            if (current.getStatus() != Refund.Status.APPROVED) {
+                return;
+            }
+            Payment payment = payments.findById(current.getPaymentId()).orElseThrow();
+            current.setStatus(Refund.Status.DONE);
+            current.setProviderRefundId(providerRefund);
+            ledger.refunded(payment, current);
+            payment.setRefundedPaise(payment.getRefundedPaise() + current.getAmountPaise());
+            payment.setStatus(payment.getRefundedPaise() == payment.getAmountPaise() ? PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED);
+            paymentService.publish(payment);
+        });
+    }
+
+    /** Money for a ride that was already paid. It never was income, so it does not appear in the ledger. */
+    void giveBack(PaymentOrder order) {
+        Payment payment = payments.findById(order.getPaymentId()).orElseThrow();
+        provider.refund(order.getProviderPaymentId(), payment.getAmountPaise(), "paid-twice-" + order.getId());
+        order.setStatus(PaymentOrder.Status.RETURNED);
+        orders.save(order);
+    }
+
+    /** Locks the payment, then reads the refund, so it is up to date. */
+    private Refund lock(Long refundId) {
+        Long paymentId = payments.findPaymentOfRefund(refundId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Refund " + refundId + " not found"));
+        payments.lock(paymentId).orElseThrow();
+        return refunds.findById(refundId).orElseThrow();
+    }
+
+    PageOf<RefundView> all(Refund.Status status, int page, int size) {
+        Slice<Refund> found = refunds.findByStatus(status, PageRequest.of(page, size, Sort.by("id")));
+        return new PageOf<>(found.getContent().stream().map(RefundView::of).toList(), page, found.hasNext());
+    }
+}

@@ -1,0 +1,48 @@
+spring:
+  config:
+    # Local settings and secrets. Environment variables override them.
+    import: "optional:file:../infra/.env[.properties],optional:file:./infra/.env[.properties]"
+  application:
+    name: UberPaymentService
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3307}/uber_payment?createDatabaseIfNotExist=true
+    username: root
+    password: ${MYSQL_ROOT_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:${KAFKA_PORT:9094}}
+    consumer:
+      group-id: payment-service
+      auto-offset-reset: earliest
+  cloud:
+    loadbalancer:
+      cache:
+        # The Eureka client already keeps a local copy
+        enabled: false
+
+server:
+  port: 7478
+
+eureka:
+  client:
+    registry-fetch-interval-seconds: 5
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
+  instance:
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5
+    lease-expiration-duration-in-seconds: 15
+
+inbox.enabled: true
+
+payments:
+  # In basis points: 2000 is 20 %
+  commission: 2000
+  # When to ask the provider about an order that got no webhook, and when to give up on it
+  check-after: 1m
+  expire-after: 15m
+  # Signs the webhooks. scripts/create-secrets.sh creates it.
+  webhook-secret: ${PAYMENT_WEBHOOK_SECRET}

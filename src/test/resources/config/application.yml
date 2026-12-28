@@ -1,0 +1,11 @@
+# Tests start their own containers and do not need Eureka or infra/.env.
+eureka:
+  client:
+    enabled: false
+MYSQL_ROOT_PASSWORD: unused
+SERVICE_SECRET: test-only-service-secret
+PAYMENT_WEBHOOK_SECRET: test-only-webhook-secret
+payments:
+  # The tests run the checks themselves
+  check-every: 1h
+  check-after: 0s
