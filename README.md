@@ -27,6 +27,8 @@ Every call needs a token, which this service checks itself. Riders, drivers and 
 
 Approving a refund needs a recent authenticator code. With the switch `REFUND_BY_TWO_PEOPLE`, whoever asked for it cannot approve it. Requests and decisions go into the audit log.
 
+`POST /internal/bookings/{bookingId}/refund-requests` is for the support service, when a rider asks in the chat. It creates a request that staff decide on, at most one per ride, and never pays anything. It is not reachable through the gateway.
+
 `POST /webhooks/{provider}` is for the provider. It is not reachable through the gateway, and needs a valid signature.
 
 API docs: `/swagger-ui.html` while it runs.

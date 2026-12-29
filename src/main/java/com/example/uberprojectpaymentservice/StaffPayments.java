@@ -28,7 +28,7 @@ class StaffPayments {
                       long commissionPaise, long refundedPaise, Instant createdAt, Instant paidAt) {
     }
 
-    record RefundRow(Long id, Long bookingId, long amountPaise, String reason, Refund.Status status, Long requestedBy, Long decidedBy, String providerRefundId,
+    record RefundRow(Long id, Long bookingId, long amountPaise, String reason, Refund.Status status, Long requestedBy, Refund.Source source, Long decidedBy, String providerRefundId,
                      Instant createdAt, Instant updatedAt) {
     }
 
@@ -47,7 +47,7 @@ class StaffPayments {
     private static final String PAYMENTS = """
             select id, booking_id, rider_id, driver_id, reason, method, status, amount_paise, commission_paise, refunded_paise, created_at, paid_at from payment""";
     private static final String REFUNDS = """
-            select r.id, p.booking_id, r.amount_paise, r.reason, r.status, r.requested_by, r.decided_by, r.provider_refund_id, r.created_at, r.updated_at
+            select r.id, p.booking_id, r.amount_paise, r.reason, r.status, r.requested_by, r.source, r.decided_by, r.provider_refund_id, r.created_at, r.updated_at
             from refund r join payment p on p.id = r.payment_id""";
 
     private final JdbcClient db;

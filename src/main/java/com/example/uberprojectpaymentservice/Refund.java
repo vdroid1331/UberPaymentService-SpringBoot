@@ -26,6 +26,12 @@ public class Refund {
         REJECTED
     }
 
+    enum Source {
+        STAFF,
+        /** The rider, through the support chat. {@code requestedBy} is then the rider. */
+        RIDER
+    }
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -36,6 +42,8 @@ public class Refund {
     @JdbcTypeCode(SqlTypes.VARCHAR)
     private Status status = Status.REQUESTED;
     private Long requestedBy;
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    private Source source = Source.STAFF;
     private Long decidedBy;
     private String providerRefundId;
     @CreationTimestamp

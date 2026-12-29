@@ -397,4 +397,33 @@ class PaymentApiTest {
         assertThat(post(as(asked.toString(), "refund:approve", "SECOND_FACTOR"), "/refunds/" + refund + "/approve", "", "")).hasStatus(403);
         assertThat(post(as("999", "refund:approve", "SECOND_FACTOR"), "/refunds/" + refund + "/approve", "", "")).hasStatusOk();
     }
+
+    private MvcTestResult askInTheChat(RequestPostProcessor who, long riderId, String amount) {
+        return mvc.post().uri("/internal/bookings/" + booking + "/refund-requests").with(who).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"riderId\":" + riderId + ",\"amountPaise\":" + amount + ",\"reason\":\"Wrong route\"}").exchange();
+    }
+
+    @Test
+    void aRiderCanOnlyAskForARefundAndOnlyOncePerRide() throws Exception {
+        RequestPostProcessor service = as("service:support", "ROLE_SERVICE");
+        rideEnded(PaymentMethod.ONLINE);
+        long riderId = db.sql("select rider_id from payment where booking_id = ?").param(booking).query(Long.class).single();
+        assertThat(askInTheChat(service, riderId, "null")).hasStatus(409); // not paid yet
+        checkout(pay("a"), MockPaymentProvider.Outcome.SUCCEED);
+        awaitStatus(PaymentStatus.PAID);
+        assertThat(askInTheChat(service, riderId + 100_000, "null")).hasStatus(404); // someone else's ride
+        assertThat(askInTheChat(service, riderId, "" + (FARE + 1))).hasStatus(422);
+        assertThat(askInTheChat(service, riderId, "null")).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"amountPaise\":" + FARE + ",\"status\":\"REQUESTED\"}");
+        assertThat(askInTheChat(service, riderId, "100")).hasStatusOk().bodyJson().extractingPath("$.amountPaise").isEqualTo((int) FARE); // still the first one
+        assertThat(status()).isEqualTo("PAID");
+        assertThat(account("PROVIDER")).isEqualTo(FARE); // no money moved
+        Integer id = db.sql("select r.id from refund r join payment p on p.id = r.payment_id where p.booking_id = ?").param(booking).query(Integer.class).single();
+        for (String path : List.of("/refunds/" + id + "/approve", "/bookings/" + booking + "/refunds")) {
+            assertThat(post(service, path, "x", "{\"amountPaise\":1,\"reason\":\"x\"}")).as(path).hasStatus(403); // a service cannot approve
+        }
+        assertThat(askInTheChat(FINANCE, riderId, "null")).hasStatus(403);
+        assertThat(mvc.get().uri("/api/v1/payments/refunds?sort=-createdAt&size=1").with(FINANCE)).bodyJson().extractingPath("$.items[0].source").isEqualTo("RIDER");
+        assertThat(post(FINANCE, "/refunds/" + id + "/approve", "", "")).hasStatusOk();
+        assertThat(status()).isEqualTo("REFUNDED");
+    }
 }
