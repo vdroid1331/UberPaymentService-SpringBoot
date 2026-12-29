@@ -1,6 +1,7 @@
 package com.example.uberprojectpaymentservice;
 
 import com.example.contracts.Flag;
+import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentStatus;
 import com.example.kafkasupport.AuditLog;
 import com.example.websupport.Flags;
@@ -78,7 +79,7 @@ public class RefundService {
         if (payment.isUnpaid()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This ride is not paid yet.");
         }
-        if (payment.getPaidOrderId() == null) {
+        if (payment.getMethod() == PaymentMethod.CASH) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This ride was paid in cash, so the provider cannot refund it.");
         }
         long others = refunds.findByPaymentIdAndStatusNot(payment.getId(), Refund.Status.REJECTED).stream().mapToLong(Refund::getAmountPaise).sum();
@@ -130,8 +131,9 @@ public class RefundService {
             return;
         }
         Payment paid = payments.findById(refund.getPaymentId()).orElseThrow();
-        String providerPayment = orders.findById(paid.getPaidOrderId()).orElseThrow().getProviderPaymentId();
-        String providerRefund = provider.refund(providerPayment, refund.getAmountPaise(), "refund-" + refundId);
+        // A company pays later, so it gets the refund on its next invoice
+        String providerRefund = paid.getMethod() == PaymentMethod.BUSINESS ? null
+                : provider.refund(orders.findById(paid.getPaidOrderId()).orElseThrow().getProviderPaymentId(), refund.getAmountPaise(), "refund-" + refundId);
         transaction.executeWithoutResult(status -> {
             Refund current = lock(refundId);
             if (current.getStatus() != Refund.Status.APPROVED) {

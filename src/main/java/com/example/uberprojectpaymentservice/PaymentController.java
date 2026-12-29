@@ -61,7 +61,8 @@ class PaymentController {
     @PreAuthorize("hasRole('RIDER')")
     OrderView pay(Authentication caller, @PathVariable Long bookingId, @RequestHeader(KEY) @NotBlank @Size(max = 64) String key) {
         PaymentOrder order = payments.pay(Caller.of(caller).id(), bookingId, key);
-        return new OrderView(order.getProviderOrderId(), order.getProvider(), order.getStatus().name(), payments.get(Caller.of(caller), bookingId).getAmountPaise());
+        Payment payment = payments.get(Caller.of(caller), bookingId);
+        return new OrderView(order.getProviderOrderId(), order.getProvider(), order.getStatus().name(), payment.getAmountPaise(), payment.getCurrency());
     }
 
     @PostMapping("/bookings/{bookingId}/cash")
@@ -70,9 +71,10 @@ class PaymentController {
         return PaymentView.of(payments.cashReceived(Caller.of(caller).id(), bookingId));
     }
 
+    /** One entry for each currency they earned in. */
     @GetMapping("/earnings")
     @PreAuthorize("hasRole('DRIVER')")
-    Ledger.Earnings earnings(Authentication caller) {
+    List<Ledger.Earnings> earnings(Authentication caller) {
         return ledger.earnings(Caller.of(caller).id());
     }
 

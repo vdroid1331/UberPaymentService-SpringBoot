@@ -68,8 +68,16 @@ public class PaymentService {
         payment.setReason(event.reason());
         payment.setMethod(event.method());
         payment.setAmountPaise(event.amountPaise());
-        payment.setCommissionPaise(settings.commissionOf(event.amountPaise()));
-        publish(payments.save(payment));
+        payment.setCurrency(event.currency());
+        payment.setDiscountPaise(event.discountPaise());
+        payment.setBusinessId(event.businessId());
+        payment.setCommissionPaise(settings.commissionOf(event.amountPaise() + event.discountPaise()));
+        payments.save(payment);
+        if (event.method() == PaymentMethod.BUSINESS || event.amountPaise() == 0) {
+            markPaid(payment, null); // on the next invoice, or nothing is left to pay
+        } else {
+            publish(payment);
+        }
     }
 
     /**
@@ -91,7 +99,7 @@ public class PaymentService {
         order.setPaymentId(payment.getId());
         order.setIdempotencyKey(idempotencyKey);
         order.setProvider(provider.name());
-        order.setProviderOrderId(provider.createOrder(payment.getAmountPaise()));
+        order.setProviderOrderId(provider.createOrder(payment.getAmountPaise(), payment.getCurrency()));
         if (payment.getStatus() == PaymentStatus.FAILED) {
             payment.setStatus(PaymentStatus.PENDING);
             publish(payment);
@@ -132,8 +140,8 @@ public class PaymentService {
         Payment payment = payments.lock(paymentId).orElseThrow();
         PaymentOrder order = fresh(result.orderId());
         if (result.state() == PaymentProvider.State.PAID) {
-            if (result.amountPaise() != payment.getAmountPaise()) {
-                log.error("Payment {}: the provider reports {} paise instead of {}", paymentId, result.amountPaise(), payment.getAmountPaise());
+            if (result.amountPaise() != payment.getAmountPaise() || result.currency() != payment.getCurrency()) {
+                log.error("Payment {}: the provider reports {} {} instead of {} {}", paymentId, result.amountPaise(), result.currency(), payment.getAmountPaise(), payment.getCurrency());
                 return;
             }
             if (order.getProviderPaymentId() != null) {
@@ -186,7 +194,7 @@ public class PaymentService {
 
     void publish(Payment payment) {
         outbox.add(PaymentStatusChanged.of(payment.getBookingId(), payment.getRiderId(), payment.getDriverId(), payment.getStatus(),
-                payment.getAmountPaise(), payment.getRefundedPaise()));
+                payment.getAmountPaise(), payment.getRefundedPaise(), payment.getCurrency()));
     }
 
     /** Someone else's payment looks the same as one that does not exist. */

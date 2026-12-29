@@ -1,5 +1,6 @@
 package com.example.uberprojectpaymentservice;
 
+import com.example.contracts.CurrencyCode;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
@@ -41,10 +42,10 @@ class MockPaymentProvider implements PaymentProvider {
         LOSE_WEBHOOK
     }
 
-    private record Body(String eventId, String event, String orderId, String paymentId, long amountPaise) {
+    private record Body(String eventId, String event, String orderId, String paymentId, long amountPaise, CurrencyCode currency) {
     }
 
-    private record Row(String id, long amountPaise, String state, String paymentId) {
+    private record Row(String id, long amountPaise, CurrencyCode currency, String state, String paymentId) {
     }
 
     private static final Logger log = LoggerFactory.getLogger(MockPaymentProvider.class);
@@ -68,16 +69,16 @@ class MockPaymentProvider implements PaymentProvider {
     }
 
     @Override
-    public String createOrder(long amountPaise) {
+    public String createOrder(long amountPaise, CurrencyCode currency) {
         String id = newId("order");
-        db.sql("insert into mock_order (id, amount_paise, state) values (?, ?, 'OPEN')").params(id, amountPaise).update();
+        db.sql("insert into mock_order (id, amount_paise, currency, state) values (?, ?, ?, 'OPEN')").params(id, amountPaise, currency.name()).update();
         return id;
     }
 
     @Override
     public Result find(String orderId) {
         Row row = db.sql("select * from mock_order where id = ?").param(orderId).query(Row.class).single();
-        return new Result(row.id(), State.valueOf(row.state()), row.paymentId(), row.amountPaise());
+        return new Result(row.id(), State.valueOf(row.state()), row.paymentId(), row.amountPaise(), row.currency());
     }
 
     /** Returns false if the order was already paid or failed. */
@@ -92,7 +93,7 @@ class MockPaymentProvider implements PaymentProvider {
         if (outcome != Outcome.LOSE_WEBHOOK) {
             Result result = find(orderId);
             String body = json.writeValueAsString(new Body(newId("evt"), state == State.PAID ? "payment.captured" : "payment.failed",
-                    orderId, result.paymentId(), result.amountPaise()));
+                    orderId, result.paymentId(), result.amountPaise(), result.currency()));
             Thread.startVirtualThread(() -> send(body));
         }
         return true;
@@ -124,7 +125,7 @@ class MockPaymentProvider implements PaymentProvider {
             case "payment.failed" -> State.FAILED;
             default -> State.OPEN;
         };
-        return Optional.of(new Webhook(event.eventId(), new Result(event.orderId(), state, event.paymentId(), event.amountPaise())));
+        return Optional.of(new Webhook(event.eventId(), new Result(event.orderId(), state, event.paymentId(), event.amountPaise(), event.currency())));
     }
 
     @Override

@@ -1,5 +1,7 @@
 package com.example.uberprojectpaymentservice;
 
+import com.example.contracts.BusinessChanged;
+import com.example.contracts.CurrencyCode;
 import com.example.contracts.Flag;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
@@ -33,6 +35,7 @@ import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
@@ -96,6 +99,8 @@ class PaymentApiTest {
     @Autowired
     private Ledger ledger;
     @Autowired
+    private Invoices invoices;
+    @Autowired
     private JdbcClient db;
     @Autowired
     private JsonMapper json;
@@ -117,7 +122,7 @@ class PaymentApiTest {
     }
 
     private void rideEnded(PaymentMethod method) {
-        PaymentRequested event = PaymentRequested.of(booking, rider, driver, FARE, method, PaymentReason.RIDE);
+        PaymentRequested event = PaymentRequested.of(booking, rider, driver, FARE, method, PaymentReason.RIDE, 0, null, CurrencyCode.INR);
         kafka.send(event);
         kafka.send(event);
         awaitStatus(PaymentStatus.PENDING);
@@ -152,7 +157,7 @@ class PaymentApiTest {
     }
 
     private String webhook(String event, String order, long amount) {
-        return json.writeValueAsString(Map.of("eventId", "evt-" + IDS.incrementAndGet(), "event", event, "orderId", order, "paymentId", "pay-" + order, "amountPaise", amount));
+        return json.writeValueAsString(Map.of("eventId", "evt-" + IDS.incrementAndGet(), "event", event, "orderId", order, "paymentId", "pay-" + order, "amountPaise", amount, "currency", "INR"));
     }
 
     private MvcTestResult receive(String body, String signature) {
@@ -181,7 +186,7 @@ class PaymentApiTest {
         assertThat(account("COMMISSION")).isEqualTo(-7320);
         assertThat(account("DRIVER")).isEqualTo(-29_281);
         assertThat(mvc.get().uri("/api/v1/payments/earnings").with(driver())).hasStatusOk().bodyJson()
-                .isLenientlyEqualTo("{\"earnedPaise\":29281,\"cashCollectedPaise\":0,\"payablePaise\":29281,\"payments\":1}");
+                .isLenientlyEqualTo("[{\"earnedPaise\":29281,\"cashCollectedPaise\":0,\"payablePaise\":29281,\"payments\":1}]");
         assertThat(mvc.get().uri("/api/v1/payments/earnings/days").with(driver())).hasStatusOk().bodyJson().isLenientlyEqualTo("[{\"day\":\""
                 + LocalDate.now(ZoneId.of("Asia/Kolkata")) + "\",\"earnedPaise\":29281,\"commissionPaise\":7320,\"cashCollectedPaise\":0,\"payments\":1}]");
         Awaitility.await().until(() -> containers.sent.stream().filter(e -> e.bookingId() == booking).map(PaymentStatusChanged::status).toList()
@@ -226,6 +231,8 @@ class PaymentApiTest {
         assertThat(receive(body, provider.sign(other))).hasStatus(401); // a real signature of another message
         String cheap = webhook("payment.captured", order, 1);
         assertThat(receive(cheap, provider.sign(cheap))).hasStatus(204); // signed, but the amount is wrong
+        String pounds = body.replace("INR", "GBP").replace("evt-", "evt-gbp-");
+        assertThat(receive(pounds, provider.sign(pounds))).hasStatus(204); // or the currency
         assertThat(status()).isEqualTo("PENDING");
         assertThat(ledgerTransactions()).isZero();
     }
@@ -283,7 +290,7 @@ class PaymentApiTest {
         assertThat(post(driver(), path, "", "")).hasStatusOk();
         assertThat(ledgerTransactions()).isEqualTo(1);
         assertThat(mvc.get().uri("/api/v1/payments/earnings").with(driver())).bodyJson() // the driver kept the fare and owes the commission
-                .isLenientlyEqualTo("{\"earnedPaise\":29281,\"cashCollectedPaise\":36601,\"payablePaise\":-7320}");
+                .isLenientlyEqualTo("[{\"earnedPaise\":29281,\"cashCollectedPaise\":36601,\"payablePaise\":-7320}]");
         assertThat(refund(100, "a")).hasStatus(422);
     }
 
@@ -425,5 +432,105 @@ class PaymentApiTest {
         assertThat(mvc.get().uri("/api/v1/payments/refunds?sort=-createdAt&size=1").with(FINANCE)).bodyJson().extractingPath("$.items[0].source").isEqualTo("RIDER");
         assertThat(post(FINANCE, "/refunds/" + id + "/approve", "", "")).hasStatusOk();
         assertThat(status()).isEqualTo("REFUNDED");
+    }
+
+    private void ended(PaymentMethod method, long amount, long discount, Long business) {
+        kafka.send(PaymentRequested.of(booking, rider, driver, amount, method, PaymentReason.RIDE, discount, business, CurrencyCode.INR));
+    }
+
+    @Test
+    void thePlatformPaysTheDiscount() throws Exception {
+        ended(PaymentMethod.ONLINE, 30_000, 6_601, null);
+        awaitStatus(PaymentStatus.PENDING);
+        String order = JsonPath.read(post(rider(), "/bookings/" + booking + "/orders", "a", "").getResponse().getContentAsString(), "$.orderId");
+        checkout(order, MockPaymentProvider.Outcome.SUCCEED);
+        awaitStatus(PaymentStatus.PAID);
+        assertThat(List.of(account("PROVIDER"), account("PROMOTION"), account("DRIVER"), account("COMMISSION"))).containsExactly(30_000L, 6_601L, -29_281L, -7_320L); // as for the full price
+        post(FINANCE, "/refunds/" + refundId(10_001, "p1") + "/approve", "", "");
+        post(FINANCE, "/refunds/" + refundId(19_999, "p2") + "/approve", "", "");
+        assertThat(List.of(account("PROVIDER"), account("PROMOTION"), account("DRIVER"), account("COMMISSION"))).containsOnly(0L);
+    }
+
+    @Test
+    void aFreeRideIsPaidAtOnce() {
+        ended(PaymentMethod.ONLINE, 0, 10_000, null);
+        awaitStatus(PaymentStatus.PAID);
+        assertThat(account("DRIVER")).isEqualTo(-8_000);
+    }
+
+    @Test
+    void aCompanyPaysOneInvoice() throws Exception {
+        long company = 50_000 + booking;
+        long admin = 60_000 + booking;
+        kafka.send(BusinessChanged.of(company, "Acme", null, "Street 1", List.of(admin), 3, CurrencyCode.INR));
+        kafka.send(BusinessChanged.of(company, "Old name", null, "Street 1", List.of(rider), 2, CurrencyCode.INR)); // late
+        Awaitility.await().until(() -> db.sql("select count(*) from business where id = ? and revision = 3").param(company).query(Long.class).single() == 1);
+        ended(PaymentMethod.BUSINESS, FARE, 0, company);
+        awaitStatus(PaymentStatus.PAID);
+        assertThat(account("BUSINESS")).isEqualTo(FARE);
+        post(FINANCE, "/refunds/" + refundId(1_000, "b1") + "/approve", "", "");
+        assertThat(status()).isEqualTo("PARTIALLY_REFUNDED");
+        assertThat(db.sql("select count(*) from mock_refund r join refund f on r.idempotency_key = concat('refund-', f.id) join payment p on p.id = f.payment_id where p.booking_id = ?")
+                .param(booking).query(Long.class).single()).isZero();
+
+        RequestPostProcessor companyAdmin = as(String.valueOf(admin), "ROLE_RIDER");
+        assertThat(mvc.get().uri("/api/v1/payments/invoices/mine").with(companyAdmin)).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"openPaise\":35601,\"invoices\":[]}");
+        assertThat(mvc.get().uri("/api/v1/payments/invoices/mine").with(rider())).hasStatus(404);
+        invoices.closeMonth(); // this month is not over
+        assertThat(db.sql("select count(*) from invoice where business_id = ?").param(company).query(Long.class).single()).isZero();
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            List<Callable<Boolean>> runs = IntStream.range(0, 4).<Callable<Boolean>>mapToObj(i -> () -> {
+                invoices.closeUntil(Instant.now().plusSeconds(60));
+                return true;
+            }).toList();
+            assertThat(pool.invokeAll(runs).stream().map(f -> f.resultNow())).containsOnly(true);
+        }
+        Long invoice = db.sql("select id from invoice where business_id = ?").param(company).query(Long.class).single(); // one, not four
+        String path = "/api/v1/payments/invoices/" + invoice;
+        assertThat(mvc.get().uri(path).with(companyAdmin)).hasStatusOk().bodyJson()
+                .isLenientlyEqualTo("{\"invoice\":{\"name\":\"Acme\",\"totalPaise\":35601,\"paidAt\":null},\"lines\":[{\"amountPaise\":36601},{\"amountPaise\":-1000}]}");
+        assertThat(mvc.get().uri(path + "/export").with(companyAdmin)).hasStatusOk().bodyText().contains("bookingId", "36601");
+        assertThat(mvc.get().uri(path).with(rider())).hasStatus(404);
+        assertThat(mvc.get().uri(path).with(FINANCE)).hasStatusOk();
+        assertThat(mvc.get().uri("/api/v1/payments/invoices").with(companyAdmin)).hasStatus(403);
+        assertThat(mvc.get().uri("/api/v1/payments/invoices?paid=false&businessId=" + company).with(FINANCE)).bodyJson().extractingPath("$.items.length()").isEqualTo(1);
+        assertThat(post(FINANCE, "/invoices", "", "{\"businessId\":" + company + "}")).hasStatus(409); // nothing new
+
+        assertThat(post(companyAdmin, "/invoices/" + invoice + "/paid", "", "{\"note\":\"x\"}")).hasStatus(403);
+        assertThat(post(FINANCE, "/invoices/" + invoice + "/paid", "", "{\"note\":\"Transfer 77\"}")).hasStatusOk();
+        assertThat(post(FINANCE, "/invoices/" + invoice + "/paid", "", "{\"note\":\"Transfer 77\"}")).hasStatus(409);
+        assertThat(db.sql("select sum(e.amount_paise) from ledger_entry e join ledger_transaction t on t.id = e.transaction_id where e.account = 'BUSINESS' and (t.reference = ? or t.payment_id = (select id from payment where booking_id = ?))")
+                .params("invoice-" + invoice, booking).query(Long.class).single()).isZero();
+        assertThat(mvc.get().uri("/api/v1/payments/invoices/mine").with(companyAdmin)).bodyJson().extractingPath("$.openPaise").isEqualTo(0); // the payment is not on the next one
+    }
+
+    @Test
+    void currenciesStayApart() throws Exception {
+        rideEnded(PaymentMethod.CASH);
+        assertThat(post(driver(), "/bookings/" + booking + "/cash", "", "")).hasStatusOk();
+        long inLondon = booking + 700_000;
+        kafka.send(PaymentRequested.of(inLondon, rider, driver, 1_250, PaymentMethod.ONLINE, PaymentReason.RIDE, 0, null, CurrencyCode.GBP));
+        Awaitility.await().until(() -> db.sql("select count(*) from payment where booking_id = ?").param(inLondon).query(Long.class).single() == 1);
+        MvcTestResult order = post(rider(), "/bookings/" + inLondon + "/orders", "a", "");
+        assertThat(order).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"amountPaise\":1250,\"currency\":\"GBP\"}");
+        checkout(JsonPath.read(order.getResponse().getContentAsString(), "$.orderId"), MockPaymentProvider.Outcome.SUCCEED);
+        Awaitility.await().until(() -> db.sql("select status from payment where booking_id = ?").param(inLondon).query(String.class).single().equals("PAID"));
+
+        assertThat(mvc.get().uri("/api/v1/payments/earnings").with(driver())).bodyJson().extractingPath("$[*].currency").asArray().containsExactly("INR", "GBP");
+        assertThat(mvc.get().uri("/api/v1/payments/earnings").with(driver())).bodyJson().extractingPath("$[1].earnedPaise").isEqualTo(1_000);
+        assertThat(mvc.get().uri("/api/v1/payments/earnings/days").with(driver())).bodyJson().extractingPath("$[?(@.currency=='GBP')].commissionPaise").asArray().containsExactly(250);
+        assertThat(mvc.get().uri("/api/v1/payments/ledger").with(FINANCE)).bodyJson().extractingPath("$.accounts[?(@.currency=='GBP' && @.account=='COMMISSION')].amountPaise")
+                .asArray().contains(-250);
+    }
+
+    @Test
+    void errorsComeInTheLanguageOfTheCaller() {
+        rideEnded(PaymentMethod.ONLINE);
+        String path = "/api/v1/payments/bookings/" + booking + "/cash";
+        assertThat(mvc.post().uri(path).with(driver()).header("Accept-Language", "hi")).hasStatus(409).bodyJson().extractingPath("$.detail").isEqualTo("इस राइड का भुगतान ऑनलाइन होता है।");
+        assertThat(mvc.post().uri(path).with(driver()).header("Accept-Language", "ar")).bodyJson().extractingPath("$.detail").asString().contains("الإنترنت");
+        assertThat(mvc.post().uri(path).with(driver()).header("Accept-Language", "fr")).bodyJson().extractingPath("$.detail").isEqualTo("This ride is paid online.");
+        assertThat(mvc.post().uri("/api/v1/payments/bookings/" + booking + "/refunds").with(FINANCE).header("Idempotency-Key", "x").header("Accept-Language", "hi")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"amountPaise\":1,\"reason\":\"\"}")).hasStatus(400).bodyJson().extractingPath("$.errors.reason").isEqualTo("यह खाली नहीं हो सकता");
     }
 }

@@ -1,5 +1,6 @@
 package com.example.uberprojectpaymentservice;
 
+import com.example.contracts.CurrencyCode;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
 import com.example.contracts.PaymentStatus;
@@ -35,6 +36,10 @@ public class Payment {
     @JdbcTypeCode(SqlTypes.VARCHAR)
     private PaymentStatus status = PaymentStatus.PENDING;
     private long amountPaise;
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    private CurrencyCode currency;
+    /** What the platform pays on top. */
+    private long discountPaise;
     private long commissionPaise;
     private long refundedPaise;
     /** The order that was paid. Empty for cash. */
@@ -44,6 +49,8 @@ public class Payment {
     @UpdateTimestamp
     private Instant updatedAt;
     private Instant paidAt;
+    /** Who gets the invoice, if a company pays. */
+    private Long businessId;
 
     boolean isUnpaid() {
         return status == PaymentStatus.PENDING || status == PaymentStatus.FAILED;

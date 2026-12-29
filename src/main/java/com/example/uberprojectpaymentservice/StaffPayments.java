@@ -1,5 +1,6 @@
 package com.example.uberprojectpaymentservice;
 
+import com.example.contracts.CurrencyCode;
 import com.example.contracts.PageOf;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
@@ -21,14 +22,14 @@ import java.util.List;
 @Service
 class StaffPayments {
 
-    record PaymentFilter(String q, PaymentStatus status, PaymentMethod method, Long riderId, Long driverId, Instant from, Instant to) {
+    record PaymentFilter(String q, PaymentStatus status, PaymentMethod method, Long riderId, Long driverId, Long businessId, Instant from, Instant to) {
     }
 
-    record PaymentRow(Long id, Long bookingId, Long riderId, Long driverId, PaymentReason reason, PaymentMethod method, PaymentStatus status, long amountPaise,
-                      long commissionPaise, long refundedPaise, Instant createdAt, Instant paidAt) {
+    record PaymentRow(Long id, Long bookingId, Long riderId, Long driverId, PaymentReason reason, PaymentMethod method, PaymentStatus status, long amountPaise, CurrencyCode currency,
+                      long discountPaise, long commissionPaise, long refundedPaise, Long businessId, Instant createdAt, Instant paidAt) {
     }
 
-    record RefundRow(Long id, Long bookingId, long amountPaise, String reason, Refund.Status status, Long requestedBy, Refund.Source source, Long decidedBy, String providerRefundId,
+    record RefundRow(Long id, Long bookingId, long amountPaise, CurrencyCode currency, String reason, Refund.Status status, Long requestedBy, Refund.Source source, Long decidedBy, String providerRefundId,
                      Instant createdAt, Instant updatedAt) {
     }
 
@@ -45,9 +46,9 @@ class StaffPayments {
     }
 
     private static final String PAYMENTS = """
-            select id, booking_id, rider_id, driver_id, reason, method, status, amount_paise, commission_paise, refunded_paise, created_at, paid_at from payment""";
+            select id, booking_id, rider_id, driver_id, reason, method, status, amount_paise, currency, discount_paise, commission_paise, refunded_paise, business_id, created_at, paid_at from payment""";
     private static final String REFUNDS = """
-            select r.id, p.booking_id, r.amount_paise, r.reason, r.status, r.requested_by, r.source, r.decided_by, r.provider_refund_id, r.created_at, r.updated_at
+            select r.id, p.booking_id, r.amount_paise, p.currency, r.reason, r.status, r.requested_by, r.source, r.decided_by, r.provider_refund_id, r.created_at, r.updated_at
             from refund r join payment p on p.id = r.payment_id""";
 
     private final JdbcClient db;
@@ -73,7 +74,7 @@ class StaffPayments {
                 .where("booking_id = ? or exists (select 1 from payment_order o where o.payment_id = payment.id and ? in (o.provider_order_id, o.provider_payment_id))",
                         TableQuery.id(filter.q()), filter.q())
                 .where("status = ?", filter.status()).where("method = ?", filter.method())
-                .where("rider_id = ?", filter.riderId()).where("driver_id = ?", filter.driverId())
+                .where("rider_id = ?", filter.riderId()).where("driver_id = ?", filter.driverId()).where("business_id = ?", filter.businessId())
                 .where("created_at >= ?", utc(filter.from())).where("created_at < ?", utc(filter.to()))
                 .sortable("bookingId", "booking_id").sortable("amountPaise", "amount_paise").sortable("createdAt", "created_at").sortable("paidAt", "paid_at");
     }

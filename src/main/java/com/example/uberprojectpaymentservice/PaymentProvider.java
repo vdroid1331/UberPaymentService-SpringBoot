@@ -1,5 +1,6 @@
 package com.example.uberprojectpaymentservice;
 
+import com.example.contracts.CurrencyCode;
 import org.springframework.http.HttpHeaders;
 
 import java.util.Optional;
@@ -14,7 +15,7 @@ interface PaymentProvider {
     }
 
     /** @param paymentId the provider's ID, empty until someone paid */
-    record Result(String orderId, State state, String paymentId, long amountPaise) {
+    record Result(String orderId, State state, String paymentId, long amountPaise, CurrencyCode currency) {
     }
 
     /** @param eventId the same when the provider repeats a webhook */
@@ -23,7 +24,7 @@ interface PaymentProvider {
 
     String name();
 
-    String createOrder(long amountPaise);
+    String createOrder(long amountPaise, CurrencyCode currency);
 
     /** For orders whose webhook never arrived. */
     Result find(String orderId);
