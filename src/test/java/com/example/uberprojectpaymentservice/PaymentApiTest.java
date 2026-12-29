@@ -1,5 +1,6 @@
 package com.example.uberprojectpaymentservice;
 
+import com.example.contracts.Flag;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
 import com.example.contracts.PaymentRequested;
@@ -7,6 +8,7 @@ import com.example.contracts.PaymentStatus;
 import com.example.contracts.PaymentStatusChanged;
 import com.example.contracts.Topics;
 import com.example.kafkasupport.EventSender;
+import com.example.websupport.Flags;
 import com.jayway.jsonpath.JsonPath;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -22,6 +24,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
@@ -42,6 +45,7 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 
 /** Uses a real MySQL and Kafka, and real HTTP for the webhooks. After every test the books must balance. */
@@ -52,7 +56,7 @@ class PaymentApiTest {
     private static final long FARE = 36_601;
     private static final AtomicLong IDS = new AtomicLong(1);
     private static final RequestPostProcessor SUPPORT = as("900", "support:handle");
-    private static final RequestPostProcessor FINANCE = as("901", "refund:approve", "payment:view");
+    private static final RequestPostProcessor FINANCE = as("901", "refund:approve", "payment:view", "SECOND_FACTOR");
 
     @TestConfiguration(proxyBeanMethods = false)
     static class Containers {
@@ -77,6 +81,8 @@ class PaymentApiTest {
         }
     }
 
+    @MockitoSpyBean
+    private Flags flags;
     @Autowired
     private MockMvcTester mvc;
     @Autowired
@@ -359,5 +365,36 @@ class PaymentApiTest {
         for (Class<?> type : List.of(MockPaymentProvider.class, MockCheckoutController.class)) {
             assertThat(type.getAnnotation(Profile.class).value()).containsExactly("!production");
         }
+    }
+
+    @Test
+    void staffSeeEverythingAboutAPaymentAndChangeNothing() throws Exception {
+        paidOnline();
+        Integer refund = refundId(1_000, "d1");
+        post(FINANCE, "/refunds/" + refund + "/approve", "", "");
+        assertThat(mvc.get().uri("/api/v1/payments/bookings/" + booking + "/details").with(FINANCE)).hasStatusOk().bodyJson().isLenientlyEqualTo("""
+                {"payment":{"status":"PARTIALLY_REFUNDED","refundedPaise":1000},"orders":[{"status":"PAID"}],"events":[{"state":"PAID","amountPaise":%d}],
+                 "refunds":[{"bookingId":%d,"status":"DONE"}]}""".formatted(FARE, booking));
+        assertThat(mvc.get().uri("/api/v1/payments/search").param("q", "#" + booking).with(FINANCE)).bodyJson().isLenientlyEqualTo("{\"items\":[{\"bookingId\":" + booking + "}],\"more\":false}");
+        assertThat(mvc.get().uri("/api/v1/payments/search?status=PENDING").param("q", "#" + booking).with(FINANCE)).bodyJson().extractingPath("$.items.length()").isEqualTo(0);
+        assertThat(mvc.get().uri("/api/v1/payments/refunds?sort=-createdAt&size=1").with(FINANCE)).bodyJson().extractingPath("$.items[0].bookingId").isEqualTo((int) booking);
+        for (String path : List.of("/bookings/" + booking + "/details", "/search", "/export", "/refunds")) {
+            assertThat(mvc.get().uri("/api/v1/payments" + path).with(rider())).as(path).hasStatus(403);
+        }
+        assertThat(mvc.get().uri("/api/v1/payments/export").with(as("900", "payment:view"))).hasStatus(403);
+        assertThat(mvc.get().uri("/api/v1/payments/export").with(FINANCE)).hasStatusOk().bodyText().contains("commissionPaise");
+        assertThat(db.sql("select payload from outbox where topic = 'admin.action' and event_key = ? order by id").param("refund:" + refund).query(String.class).list())
+                .hasSize(2).last().asString().contains("refund.approve", "\"after\":\"APPROVED\"");
+    }
+
+    @Test
+    void aRefundNeedsAFreshCodeAndMaybeASecondPerson() throws Exception {
+        paidOnline();
+        Integer refund = refundId(1_000, "t1");
+        assertThat(post(as("900", "refund:approve"), "/refunds/" + refund + "/approve", "", "")).hasStatus(403).bodyJson().extractingPath("$.code").isEqualTo("SECOND_FACTOR_NEEDED");
+        doReturn(true).when(flags).isOn(Flag.REFUND_BY_TWO_PEOPLE);
+        Long asked = db.sql("select requested_by from refund where id = ?").param(refund).query(Long.class).single();
+        assertThat(post(as(asked.toString(), "refund:approve", "SECOND_FACTOR"), "/refunds/" + refund + "/approve", "", "")).hasStatus(403);
+        assertThat(post(as("999", "refund:approve", "SECOND_FACTOR"), "/refunds/" + refund + "/approve", "", "")).hasStatusOk();
     }
 }

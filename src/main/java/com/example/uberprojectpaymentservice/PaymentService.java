@@ -112,9 +112,13 @@ public class PaymentService {
     }
 
     public void onWebhook(PaymentProvider.Webhook webhook) {
-        boolean isNew = db.sql("insert ignore into provider_event (event_id, received_at) values (?, utc_timestamp(6))").param(webhook.eventId()).update() == 1;
+        PaymentProvider.Result result = webhook.result();
+        boolean isNew = db.sql("""
+                insert ignore into provider_event (event_id, provider_order_id, provider_payment_id, state, amount_paise, received_at)
+                values (?, ?, ?, ?, ?, utc_timestamp(6))""")
+                .params(webhook.eventId(), result.orderId(), result.paymentId(), result.state().name(), result.amountPaise()).update() == 1;
         if (isNew) {
-            settle(webhook.result());
+            settle(result);
         }
     }
 

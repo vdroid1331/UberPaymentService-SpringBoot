@@ -1,7 +1,5 @@
 package com.example.uberprojectpaymentservice;
 
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -14,6 +12,4 @@ public interface RefundRepository extends JpaRepository<Refund, Long> {
     List<Refund> findByPaymentIdAndStatusNot(Long paymentId, Refund.Status status);
 
     List<Refund> findTop100ByStatusOrderById(Refund.Status status);
-
-    Slice<Refund> findByStatus(Refund.Status status, Pageable page);
 }

@@ -2,12 +2,14 @@ package com.example.uberprojectpaymentservice;
 
 import com.example.contracts.PageOf;
 import com.example.websupport.Caller;
+import com.example.websupport.TableRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,11 +34,13 @@ class PaymentController {
     private final PaymentService payments;
     private final RefundService refunds;
     private final Ledger ledger;
+    private final StaffPayments staff;
 
-    PaymentController(PaymentService payments, RefundService refunds, Ledger ledger) {
+    PaymentController(PaymentService payments, RefundService refunds, Ledger ledger, StaffPayments staff) {
         this.payments = payments;
         this.refunds = refunds;
         this.ledger = ledger;
+        this.staff = staff;
     }
 
     @GetMapping
@@ -84,26 +88,49 @@ class PaymentController {
     @PreAuthorize("hasAuthority('support:handle') or hasAuthority('refund:approve')")
     RefundView requestRefund(Authentication caller, @PathVariable Long bookingId, @RequestHeader(KEY) @NotBlank @Size(max = 64) String key,
                              @Valid @RequestBody RefundRequest request) {
-        return RefundView.of(refunds.request(Caller.of(caller).id(), bookingId, request.amountPaise(), request.reason(), key));
+        return RefundView.of(refunds.request(Caller.of(caller).id(), bookingId, request.amountPaise(), request.reason(), key), bookingId);
     }
 
+    /** All of them, or those with one status. */
     @GetMapping("/refunds")
     @PreAuthorize("hasAuthority('refund:approve')")
-    PageOf<RefundView> refunds(@RequestParam(defaultValue = "REQUESTED") Refund.Status status, @RequestParam(defaultValue = "0") @Min(0) int page,
-                               @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
-        return refunds.all(status, page, size);
+    PageOf<StaffPayments.RefundRow> refunds(@RequestParam(required = false) Refund.Status status, @Valid TableRequest table) {
+        return staff.refunds(status, table);
+    }
+
+    @GetMapping("/search")
+    @PreAuthorize("hasAuthority('payment:view')")
+    PageOf<StaffPayments.PaymentRow> search(StaffPayments.PaymentFilter filter, @Valid TableRequest table) {
+        return staff.search(filter, table);
+    }
+
+    @GetMapping("/export")
+    @PreAuthorize("hasAuthority('payment:view')")
+    ResponseEntity<byte[]> export(Authentication authentication, StaffPayments.PaymentFilter filter, @Valid TableRequest table) {
+        Caller caller = Caller.of(authentication);
+        caller.requireSecondFactor();
+        return staff.export(caller.id(), filter, table);
+    }
+
+    /** What happened to a payment: orders, messages from the provider, refunds and bookkeeping. */
+    @GetMapping("/bookings/{bookingId}/details")
+    @PreAuthorize("hasAuthority('payment:view')")
+    StaffPayments.Details details(@PathVariable Long bookingId) {
+        return staff.details(bookingId);
     }
 
     @PostMapping("/refunds/{id}/approve")
     @PreAuthorize("hasAuthority('refund:approve')")
-    RefundView approve(Authentication caller, @PathVariable Long id) {
-        return RefundView.of(refunds.decide(Caller.of(caller).id(), id, true));
+    RefundView approve(Authentication authentication, @PathVariable Long id) {
+        Caller caller = Caller.of(authentication);
+        caller.requireSecondFactor();
+        return refunds.view(refunds.decide(caller.id(), id, true));
     }
 
     @PostMapping("/refunds/{id}/reject")
     @PreAuthorize("hasAuthority('refund:approve')")
     RefundView reject(Authentication caller, @PathVariable Long id) {
-        return RefundView.of(refunds.decide(Caller.of(caller).id(), id, false));
+        return refunds.view(refunds.decide(Caller.of(caller).id(), id, false));
     }
 
     record LedgerSummary(List<Ledger.Total> accounts, boolean balanced) {

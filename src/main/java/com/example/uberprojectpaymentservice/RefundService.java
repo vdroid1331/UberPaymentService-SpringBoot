@@ -1,12 +1,11 @@
 package com.example.uberprojectpaymentservice;
 
-import com.example.contracts.PageOf;
+import com.example.contracts.Flag;
 import com.example.contracts.PaymentStatus;
+import com.example.kafkasupport.AuditLog;
+import com.example.websupport.Flags;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Slice;
-import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -28,16 +27,20 @@ public class RefundService {
     private final PaymentProvider provider;
     private final PaymentService paymentService;
     private final Ledger ledger;
+    private final AuditLog audit;
+    private final Flags flags;
     private final TransactionTemplate transaction;
 
     RefundService(PaymentRepository payments, PaymentOrderRepository orders, RefundRepository refunds, PaymentProvider provider,
-                  PaymentService paymentService, Ledger ledger, PlatformTransactionManager transactions) {
+                  PaymentService paymentService, Ledger ledger, AuditLog audit, Flags flags, PlatformTransactionManager transactions) {
         this.payments = payments;
         this.orders = orders;
         this.refunds = refunds;
         this.provider = provider;
         this.paymentService = paymentService;
         this.ledger = ledger;
+        this.audit = audit;
+        this.flags = flags;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -65,7 +68,9 @@ public class RefundService {
             refund.setAmountPaise(amountPaise);
             refund.setReason(reason);
             refund.setRequestedBy(staffId);
-            return refunds.save(refund);
+            refund = refunds.save(refund);
+            audit.entry(staffId, "refund.request", "refund:" + refund.getId()).change("bookingId", null, bookingId).change("amountPaise", null, amountPaise).note(reason).save();
+            return refund;
         });
     }
 
@@ -75,8 +80,12 @@ public class RefundService {
             Refund refund = lock(refundId);
             boolean approved = refund.getStatus() == Refund.Status.APPROVED || refund.getStatus() == Refund.Status.DONE;
             if (refund.getStatus() == Refund.Status.REQUESTED) {
+                if (approve && flags.isOn(Flag.REFUND_BY_TWO_PEOPLE) && refund.getRequestedBy().equals(staffId)) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Someone else has to approve a refund you asked for.");
+                }
                 refund.setStatus(approve ? Refund.Status.APPROVED : Refund.Status.REJECTED);
                 refund.setDecidedBy(staffId);
+                audit.entry(staffId, approve ? "refund.approve" : "refund.reject", "refund:" + refundId).change("status", Refund.Status.REQUESTED, refund.getStatus()).save();
             } else if (approved != approve) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "This refund was already decided.");
             }
@@ -130,8 +139,7 @@ public class RefundService {
         return refunds.findById(refundId).orElseThrow();
     }
 
-    PageOf<RefundView> all(Refund.Status status, int page, int size) {
-        Slice<Refund> found = refunds.findByStatus(status, PageRequest.of(page, size, Sort.by("id")));
-        return new PageOf<>(found.getContent().stream().map(RefundView::of).toList(), page, found.hasNext());
+    RefundView view(Refund refund) {
+        return RefundView.of(refund, payments.findById(refund.getPaymentId()).orElseThrow().getBookingId());
     }
 }

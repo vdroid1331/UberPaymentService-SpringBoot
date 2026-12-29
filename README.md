@@ -17,9 +17,15 @@ Every call needs a token, which this service checks itself. Riders, drivers and 
 | `POST /bookings/{bookingId}/cash` | The driver, for a cash ride |
 | `GET /earnings` | The driver: totals, and what is owed |
 | `GET /earnings/days?days=7` | The driver: earnings, commission and cash per day (in India), up to 92 days |
+| `GET /search`, `/export` | Staff with `payment:view`: search, or download as CSV |
+| `GET /bookings/{bookingId}/details` | Staff with `payment:view`: orders, provider messages, refunds and ledger entries |
 | `POST /bookings/{bookingId}/refunds` | Staff with `support:handle` or `refund:approve`. Needs `Idempotency-Key` |
 | `GET /refunds?status=REQUESTED`, `POST /refunds/{id}/approve`, `.../reject` | Staff with `refund:approve` |
 | `GET /ledger` | Staff with `payment:view` |
+
+`GET` lists for staff take `page`, `size` (up to 100), `sort` (`-createdAt` for the newest first) and filters.
+
+Approving a refund needs a recent authenticator code. With the switch `REFUND_BY_TWO_PEOPLE`, whoever asked for it cannot approve it. Requests and decisions go into the audit log.
 
 `POST /webhooks/{provider}` is for the provider. It is not reachable through the gateway, and needs a valid signature.
 
